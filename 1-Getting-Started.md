@@ -18,6 +18,8 @@ End-to-end setup: from a fresh machine to flashing the first sample on an Adafru
 
 ### Toolchain
 
+> **Shortcut — skip this section if you use Docker.** The repo ships a ready-to-use VS Code devcontainer that has the Zephyr SDK, west, J-Link tools and `nrfutil` pre-installed. See [6. Docker / Devcontainer](6-Docker-Devcontainer) — open the folder in VS Code, *"Reopen in Container"*, and jump to §3 *Build a first sample* below.
+
 You need the Zephyr toolchain pinned to **Zephyr v4.2.0** (this is what [west.yml](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/west.yml) imports). Follow the official Zephyr getting-started for your OS:
 
 - <https://docs.zephyrproject.org/4.2.0/develop/getting_started/index.html>
@@ -156,3 +158,4 @@ You should see the `uart_cmd` sample run its six test commands (ping → read RC
 - **Look up an API function** → [API Overview](3-API-Overview)
 - **Try other samples** → [Samples](4-Samples)
 - **Run the test suites** (including the non-hardware `native_sim` ones) → [Tests](5-Tests)
+- **Prefer a containerized environment** → [Docker / Devcontainer](6-Docker-Devcontainer)

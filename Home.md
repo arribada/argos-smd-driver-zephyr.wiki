@@ -26,6 +26,7 @@ Wiki pages are numbered to keep the reading order. Start at the top:
 | 3 | [API Overview](3-API-Overview) | Public headers tour (`argos_smd.h`, `argos_smd_spi.h`, `argos_dfu.h`) with code snippets |
 | 4 | [Samples](4-Samples) | The four `samples/*` apps — what each does, how to build/flash, expected output |
 | 5 | [Tests](5-Tests) | The three test suites in `tests/` — `local` (native_sim), `spi` (native_sim with emulator), `integration` (Feather + Wing via Twister) |
+| 6 | [Docker / Devcontainer](6-Docker-Devcontainer) | Use the bundled VS Code devcontainer (or plain Docker) to skip the host toolchain install |
 
 ## Repository layout
 
