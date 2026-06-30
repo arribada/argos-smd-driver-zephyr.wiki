@@ -140,15 +140,28 @@ The current suites give you regression coverage on:
 - Protocol A+ framing / CRC (SPI)
 - Basic happy-path read/write/TX on real hardware (UART only)
 
-They do **not** cover:
+They do **not** cover (in CI):
 
 - SPI on real hardware (no `tests/spi-integration` exists yet)
 - DFU paths on hardware
-- The `argos_smd_wakeup_*` helpers (no test asserts the pin behavior)
-- Edge cases around the low-power module (`AT+LPM`)
+- The `argos_smd_wakeup_*` / `argos_spi_wakeup_*` helpers (no Ztest asserts the WKUP3 pin behavior)
+- The low-power module (`AT+LPM` / `argos_spi_set_lpm[_forced]`)
 - Continuous wave / RF test paths (`AT+CW`)
 
-If you add features in these areas, you should add a Ztest case alongside (preferably under `tests/spi` or `tests/local` if it can run on `native_sim`).
+Several of these areas **are** exercised, but by **hardware-in-the-loop samples** rather than CI Ztests. These samples need a Feather + SMD Wing (and a current meter / wake wiring), so Twister does **not** build or run them — see [Samples](4-Samples):
+
+| Sample | What it proves | Not in CI because |
+|--------|----------------|-------------------|
+| [lpm_test](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test) | UART wake from every LPM bitmap mode (SLEEP/STOP/STANDBY/SHUTDOWN) | needs the WKUP3 wake wire + a live module |
+| [lpm_test_spi](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test_spi) | SPI equivalent of `lpm_test` (`argos_spi_set_lpm_forced` + WKUP3 wake) | same |
+| [lpm_conso](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_conso) | per-mode current draw (hold a mode, read an ammeter) | needs an external current meter |
+| [lpm_tx_test](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_tx_test) | `AT+TX` after a STANDBY/SHUTDOWN cold boot without re-sending KMAC (config persists in NVM) | needs a live module |
+| [uart_dfu_test](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_dfu_test) / [spi_dfu_test](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/spi_dfu_test) | firmware transfer (write → CRC → jump) over each transport | needs a live module + a firmware `.bin` |
+| [uart_probe](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_probe) | UART diagnostics (multi-baud / poll-vs-irq / wake) — a tool, not pass/fail | needs a live module |
+
+> **Note on `AT+LPM` / SPI `set_lpm`:** the mode argument is a **bitmap** (`NONE=0x00`, `SLEEP=0x01`, `STOP=0x02`, `STANDBY=0x04`, `SHUTDOWN=0x08`), not a `0..4` index. To **enter** a mode you must force it (`AT+LPM=0x<bitmap>,0x<forced>` over UART, `argos_spi_set_lpm_forced(dev, bitmap, forced)` over SPI); a plain `set_lpm(bitmap)` only sets the allowed mask. The `lpm_*` samples document the exact wake behaviour per mode.
+
+If you add features in these areas and they **can** run on `native_sim`, add a Ztest case alongside (preferably under `tests/spi` or `tests/local`); if they need the live module, add a hardware sample like the ones above.
 
 ## Next
 

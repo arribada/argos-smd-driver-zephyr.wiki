@@ -15,6 +15,8 @@ Two transport interfaces are supported, selected at build time:
 
 > **Before transmitting.** You need an [Argos CLS account](https://www.argos-system.org/get-started/) to obtain a valid Argos `ID`, `ADDR` and `SECKEY`. Without these, the module won't be authorized to transmit on the constellation.
 
+> **Low-power modes (LPM).** Both transports expose the module's LPM bitmap (`SLEEP` / `STOP` / `STANDBY` / `SHUTDOWN`). The SPI driver can now wake the module from the deep modes — `argos_spi_set_lpm_forced()` to enter, and `argos_spi_wakeup_enable()` / `_disable()` to drive the WKUP3 line — and enforces a per-transaction minimum spacing (`ARGOS_SPI_MIN_TX_SPACING_MS`, 8 ms) so sustained load can't wedge the slave. See the `lpm_*` [samples](4-Samples).
+
 ## Wiki contents
 
 Wiki pages are numbered to keep the reading order. Start at the top:
@@ -24,7 +26,7 @@ Wiki pages are numbered to keep the reading order. Start at the top:
 | 1 | [Getting Started](1-Getting-Started) | Install the Zephyr SDK, `west init` with this repo, supported boards, first flash |
 | 2 | [Architecture](2-Architecture) | Driver layers (UART/SPI/DFU), RX thread, callback model, Kconfig choices |
 | 3 | [API Overview](3-API-Overview) | Public headers tour (`argos_smd.h`, `argos_smd_spi.h`, `argos_dfu.h`) with code snippets |
-| 4 | [Samples](4-Samples) | The four `samples/*` apps — what each does, how to build/flash, expected output |
+| 4 | [Samples](4-Samples) | The nine `samples/*` apps — command (UART/SPI), DFU, the LPM low-power suite, and a UART probe — what each does, how to build/flash, expected output |
 | 5 | [Tests](5-Tests) | The three test suites in `tests/` — `local` (native_sim), `spi` (native_sim with emulator), `integration` (Feather + Wing via Twister) |
 | 6 | [Docker / Devcontainer](6-Docker-Devcontainer) | Use the bundled VS Code devcontainer (or plain Docker) to skip the host toolchain install |
 
@@ -35,11 +37,16 @@ argos-smd-driver-zephyr/
 ├── drivers/argos-smd/          # Driver implementation (UART + SPI + DFU)
 ├── include/argos-smd/          # Public headers
 ├── dts/bindings/sensor/        # Devicetree bindings (UART + SPI)
-├── samples/                    # 4 example applications
+├── samples/                    # 9 example applications
 │   ├── uart_cmd/               # AT commands over UART
 │   ├── spi_cmd/                # Protocol A+ over SPI
 │   ├── uart_dfu_test/          # Firmware DFU over UART
-│   └── spi_dfu_test/           # Firmware DFU over SPI
+│   ├── spi_dfu_test/           # Firmware DFU over SPI
+│   ├── lpm_test/               # UART low-power-mode wake test (all deep modes)
+│   ├── lpm_conso/              # UART per-mode current-consumption helper
+│   ├── lpm_tx_test/            # AT+TX after a STANDBY/SHUTDOWN cold boot (config persists)
+│   ├── lpm_test_spi/           # SPI low-power-mode wake test
+│   └── uart_probe/             # UART diagnostic utility (multi-baud / poll-vs-irq / wake)
 ├── tests/                      # 3 test suites
 │   ├── local/                  # native_sim, UART emulator
 │   ├── spi/                    # native_sim, SPI Protocol A+ emulator

@@ -110,6 +110,14 @@ west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/sample
 - `-p always` forces a clean build directory
 - `-b adafruit_feather_nrf52840` selects the only board for which overlays ship in this repo
 
+Any other sample builds the same way — just swap the path. The repo ships nine samples: `uart_cmd`, `spi_cmd`, `uart_dfu_test`, `spi_dfu_test`, plus the low-power (LPM) helpers `lpm_test` / `lpm_test_spi` (UART/SPI wake tests), `lpm_conso`, `lpm_tx_test`, and the `uart_probe` diagnostic. For example, to build the SPI LPM wake test:
+
+```bash
+west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/samples/lpm_test_spi
+```
+
+See [Samples](4-Samples) for what each one does.
+
 The build artifacts land in `build/zephyr/`:
 
 - `zephyr.elf` — used by `west flash` over J-Link

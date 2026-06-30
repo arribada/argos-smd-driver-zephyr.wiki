@@ -72,7 +72,7 @@ Two compatibles ship in [dts/bindings/sensor/](https://github.com/arribada/argos
 | Compatible | Transport | Parent node | Required props | Optional props |
 |------------|-----------|-------------|----------------|----------------|
 | `arribada,argos-smd-uart` | UART | a `uart` node | none | `wakeup-gpios` |
-| `arribada,argos-smd-spi`  | SPI  | a `spi` node  | `reg`, `spi-max-frequency` | `reset-gpios`, `irq-gpios` |
+| `arribada,argos-smd-spi`  | SPI  | a `spi` node  | `reg`, `spi-max-frequency` | `reset-gpios`, `irq-gpios`, `wakeup-gpios` |
 
 ### UART overlay template
 
@@ -107,8 +107,9 @@ const struct device *dev = DEVICE_DT_GET_ONE(arribada_argos_smd_uart);
         compatible = "arribada,argos-smd-spi";
         reg = <0>;
         spi-max-frequency = <125000>;      /* 125 kHz — minimum supported */
-        /* reset-gpios = <&gpio0 7 GPIO_ACTIVE_LOW>; */
-        /* irq-gpios   = <&gpio0 9 GPIO_ACTIVE_HIGH>; */
+        /* reset-gpios  = <&gpio0 7 GPIO_ACTIVE_LOW>;  */  /* optional host NRST */
+        /* irq-gpios    = <&gpio0 9 GPIO_ACTIVE_HIGH>; */
+        /* wakeup-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>; */ /* WKUP3/PB3 wake line for LPM */
     };
 };
 ```
@@ -181,9 +182,36 @@ The slave's response to command **N** arrives during transaction **N+1**. Sendin
 
 A mutex (`struct argos_spi_data::lock`) serializes concurrent callers, so the driver is safe to call from multiple threads.
 
+### Per-transaction spacing (slave re-arm window)
+
+Every 64-byte NSS cycle goes through `spi_transaction_64()`, which enforces a **minimum gap of `ARGOS_SPI_MIN_TX_SPACING_MS` (8 ms)** between any two transactions (see [argos_smd_spi.h:107-115](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/include/argos-smd/argos_smd_spi.h#L107-L115)). This is not a throughput tweak — it is a correctness requirement:
+
+- The module SPI slave needs **~3 ms of RX silence** after a transaction to detect end-of-transaction, abort, and re-arm its RX DMA.
+- A frame clocked into that **unarmed window** triggers an OVR/desync that **wedges the slave**: it goes mute, returns `MISO = 0xFF` for everything, and only a **power-cycle** recovers it.
+- The driver timestamps the last NSS cycle (`argos_spi_last_tx_uptime`) and sleeps the remainder of the 8 ms window before the next transaction, keeping the host out of the re-arm window.
+
+With spacing in place, sustained back-to-back load is safe (validated at 200/200 pings + 100/100 LPM writes with zero degradation). The module firmware adds a recovery watchdog as defense in depth, but the host-side spacing is what keeps normal operation off the failure path.
+
 ### TX completion polling
 
 `argos_spi_write_tx()` queues a payload but RF transmission happens asynchronously on the SMD side. Use `argos_spi_wait_tx_complete(dev, timeout)` to poll the MAC status (`MAC_TX_DONE`, `MAC_TXACK_DONE`, `MAC_TX_TIMEOUT`, …) until completion or timeout.
+
+### Low-power modes over SPI
+
+The LPM setting is a **bitmap**, not a 0..4 index: `NONE=0x00`, `SLEEP=0x01`, `STOP=0x02`, `STANDBY=0x04`, `SHUTDOWN=0x08`. The write path mirrors the UART `AT+LPM` semantics:
+
+- `argos_spi_set_lpm(dev, bitmap)` sends a **1-byte** `WRITE_LPM` — it sets the *allowed* mask but **clears the forced mode**, so the module never actually enters the deep mode.
+- `argos_spi_set_lpm_forced(dev, bitmap, forced)` sends a **2-byte** `WRITE_LPM` `[bitmap, forced]` — the mode is both allowed AND forced now (`forced=0` clears the force). This is the SPI equivalent of `AT+LPM=0x<bitmap>,0x<forced>`.
+
+How the module wakes depends on which mode it was forced into — this is the key asymmetry of the SPI transport (in STANDBY/SHUTDOWN the SPI bus itself is dead, so wake must come over a side channel):
+
+| Mode | Entry | Wake over SPI |
+|------|-------|---------------|
+| `STOP` (0x02) | forced | Wakes on an **NSS edge**, but immediately re-sleeps. Recovered via the firmware **~500 ms grace-window**: send a wake transaction, then `WRITE_LPM 0x00` within the window (retry). `WKUP3` does *not* wake STOP. |
+| `STANDBY` (0x04) | forced | Wakes on a **`WKUP3` rising edge** (LOW→HIGH cold-boots it). A *held* HIGH does nothing — it must be an edge. Drive it with `argos_spi_wakeup_enable()`. |
+| `SHUTDOWN` (0x08) | forced | Does **not** wake on `WKUP3` over SPI — needs **`NRST`** (host `reset-gpios`/`argos_spi_reset()`) or a power-cycle. |
+
+`WKUP3` is the STM32 `PB3` line, wired on the Feather to `P0.26` and driven by `argos_spi_wakeup_enable()` / `argos_spi_wakeup_disable()`. `NRST` is the optional host `reset-gpios` (Feather `P0.07`). The `lpm_test_spi` sample exercises this whole matrix (see its [overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test_spi/boards/adafruit_feather_nrf52840.overlay)): `wakeup-gpios` is required, `reset-gpios` is optional (wire it only if you want NRST control, e.g. to recover SHUTDOWN).
 
 ## 6. DFU layer
 

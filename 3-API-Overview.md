@@ -66,7 +66,7 @@ All groups follow the same naming convention: `argos_read_<param>()` to send `AT
 | Identity | `argos_read_ping`, `argos_read_version`, `argos_read_firmware_version`, `argos_read_serial_number`, `argos_read_id`, `argos_read_address`, `argos_read_seckey` | `argos_set_id`, `argos_set_address`, `argos_set_serial_number`, `argos_set_seckey` |
 | Radio config | `argos_read_radioconf`, `argos_read_radioconf_raw` | `argos_set_radioconf`, `argos_set_saveradioconf` *(deprecated)* |
 | MAC / scheduling | `argos_read_kmac`, `argos_read_mc`, `argos_read_tcxo_wu`, `argos_read_prepass_enable` | `argos_set_kmac`, `argos_set_mc`, `argos_set_tcxo_wu`, `argos_set_prepass_enable` |
-| Power | `argos_read_lpm` | `argos_set_lpm` *(0..4, see header)* |
+| Power | `argos_read_lpm` | `argos_set_lpm` *(BITMAP, hex — see below)* |
 | Time | `argos_read_udate` | `argos_set_udate` |
 | RF test | `argos_read_cw` | `argos_set_cw` *(modulation, freq, power, duration)* |
 | Uplink | — | `argos_send_payload` *(sends `AT+TX=<hex>`)* |
@@ -91,6 +91,12 @@ if (ret == -ENOTSUP) {
 ```
 
 Use this when the module is configured into a low-power mode (`AT+LPM` > 0). Pair every `enable` with a `disable` once you're done.
+
+### Low power (`AT+LPM`) — bitmap, not an index
+
+`AT+LPM` takes a **bitmap in hex**, not a 0..4 index: `NONE=0x00`, `SLEEP=0x01`, `STOP=0x02`, `STANDBY=0x04`, `SHUTDOWN=0x08`. A decimal argument is rejected (`AT+LPM=1` → `+ERROR=1200`), so pass the hex form to `argos_set_lpm()` (e.g. `argos_set_lpm(dev, "0x04")`).
+
+The bitmap sets the *allowed* modes; on its own it clears the **forced** mode, so the module never actually enters a deep mode. To enter a mode, force it with the two-argument form `AT+LPM=0x<bitmap>,0x<forced>` (e.g. `argos_send_raw(dev, "AT+LPM=0x04,0x04")` to enter STANDBY; `forced=0x00` clears the force). The SPI side mirrors this with `argos_spi_set_lpm_forced()` (see below).
 
 ### See it in action
 
@@ -137,6 +143,7 @@ int main(void)
 | Liveness | `argos_spi_ping` |
 | Reads | `argos_spi_get_version`, `argos_spi_get_sn`, `argos_spi_get_id`, `argos_spi_get_addr`, `argos_spi_get_secret_key`, `argos_spi_get_rconf`, `argos_spi_get_rconf_raw`, … |
 | Writes | `argos_spi_set_id`, `argos_spi_set_addr`, `argos_spi_set_secret_key`, `argos_spi_set_rconf`, `argos_spi_set_kmac`, … |
+| Low power | `argos_spi_get_lpm`, `argos_spi_set_lpm`, `argos_spi_set_lpm_forced`, `argos_spi_wakeup_enable`, `argos_spi_wakeup_disable` |
 | Uplink | `argos_spi_write_tx`, `argos_spi_wait_tx_complete` |
 | Low-level escape hatch | `argos_spi_transact(dev, cmd, tx, tx_len, rx, &rx_len, &status)`, `argos_spi_send_only(dev, cmd, tx, tx_len)` |
 
@@ -164,6 +171,25 @@ argos_is_tx_complete(mac);      /* MAC_TX_DONE or MAC_TXACK_DONE */
 argos_is_tx_failed(mac);        /* MAC_TX_TIMEOUT / MAC_RX_ERROR / MAC_ERROR */
 argos_is_tx_pending(mac);       /* MAC_TX_IN_PROGRESS — keep polling */
 ```
+
+### Low power & wakeup
+
+LPM is the same **bitmap** as on UART: `NONE=0x00`, `SLEEP=0x01`, `STOP=0x02`, `STANDBY=0x04`, `SHUTDOWN=0x08`.
+
+```c
+uint8_t lpm;
+argos_spi_get_lpm(dev, &lpm);                 /* read current bitmap          */
+
+argos_spi_set_lpm(dev, 0x04);                 /* allow STANDBY; clears forced */
+argos_spi_set_lpm_forced(dev, 0x04, 0x04);    /* allow AND force STANDBY now   */
+argos_spi_set_lpm_forced(dev, 0x04, 0x00);    /* forced=0 clears the force     */
+```
+
+`argos_spi_set_lpm(dev, bitmap)` sets the allowed mask but **clears the forced mode**, so the module never actually enters the deep mode. To enter one you must force it with `argos_spi_set_lpm_forced(dev, bitmap, forced)` (mirrors the UART `AT+LPM=0x<bitmap>,0x<forced>`).
+
+Waking depends on the mode. STANDBY wakes on a **rising edge** of the WKUP3 wake line (Feather `P0.26` → STM32 `PB3`); drive it with `argos_spi_wakeup_enable(dev)` / `argos_spi_wakeup_disable(dev)` (both return `-ENOTSUP` if no `wakeup-gpios` is in the overlay). SHUTDOWN does **not** wake on WKUP3 over SPI and needs `NRST` (`argos_spi_reset()` via the optional `reset-gpios`). See [lpm_test_spi](4-Samples) for the wake/reset wiring.
+
+> **Back-to-back spacing.** The driver enforces `ARGOS_SPI_MIN_TX_SPACING_MS` (8 ms) between **every** SPI transaction. The module's SPI slave needs ~3 ms of RX silence to close a transaction and re-arm its RX DMA; a transfer clocked into that window causes an OVR/desync that wedges the slave (`MISO=0xFF`, recoverable only by a power-cycle). The spacing is automatic — you don't call anything — and keeps sustained back-to-back load safe.
 
 ### See it in action
 
@@ -245,7 +271,7 @@ A complete AT command ↔ API function mapping is maintained in [docs/commands.m
 | `AT+ADDR=<hex>`     | `argos_set_address` | `+OK` |
 | `AT+RCONF=?`        | `argos_read_radioconf` | `+RCONF=<bytes>` then `+OK` |
 | `AT+RCONFRAW=?`     | `argos_read_radioconf_raw` | `+RCONFRAW=<32 hex>` then `+OK` |
-| `AT+LPM=<0..4>`     | `argos_set_lpm` | `+OK` |
+| `AT+LPM=0x<bitmap>[,0x<forced>]` | `argos_set_lpm` | `+OK` (bitmap is hex: SLEEP=0x01, STOP=0x02, STANDBY=0x04, SHUTDOWN=0x08) |
 | `AT+TX=<hex>`       | `argos_send_payload` | `+OK`, later `+TX=<status>,<payload>` |
 | `AT+CW=<m>,<f>,<p>,<d>` | `argos_set_cw` | `+OK` |
 

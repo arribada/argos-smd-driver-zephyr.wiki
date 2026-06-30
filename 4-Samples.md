@@ -1,8 +1,8 @@
 # Samples
 
-> **Branch `v2`.** The four samples below live under [samples/](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples) on the **`v2`** branch. The `spi_cmd` and `spi_dfu_test` samples are new on `v2`; the UART samples were renamed and reworked.
+> **Branch `v2`.** The nine samples below live under [samples/](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples) on the **`v2`** branch. The `spi_cmd`, `spi_dfu_test` and the five low-power / probe samples are new on `v2`; the UART samples were renamed and reworked.
 
-Four ready-to-build applications ship in [samples/](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples). All four target the **Adafruit Feather nRF52840** + **Argos SMD Wing**; only that board has overlays in [`boards/`](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_cmd/boards/).
+Nine ready-to-build applications ship in [samples/](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples). All target the **Adafruit Feather nRF52840** + **Argos SMD Wing**; only that board has overlays in [`boards/`](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_cmd/boards/).
 
 | Sample | Transport | Purpose | Destructive on the SMD? |
 |--------|-----------|---------|-------------------------|
@@ -10,6 +10,11 @@ Four ready-to-build applications ship in [samples/](https://github.com/arribada/
 | [spi_cmd](#2-spi_cmd) | SPI (Protocol A+) | Same idea over SPI, with read-modify-restore pattern | No (writes are restored at the end) |
 | [uart_dfu_test](#3-uart_dfu_test) | UART | DFU sub-protocol checks; optional full OTA | **Yes** if `CONFIG_ARGOS_OTA_TEST_FULL_UPDATE=y` |
 | [spi_dfu_test](#4-spi_dfu_test) | SPI | DFU over SPI; optional full firmware flash | **Yes** if `CONFIG_ARGOS_SMD_DFU_TEST_FULL_UPDATE=y` |
+| [lpm_test](#5-lpm_test) | UART (AT) | Wakes the module from every LPM mode (proves the wake path) | No |
+| [lpm_conso](#6-lpm_conso) | UART (AT) | Holds each LPM mode so you can read its current on an ammeter | No |
+| [lpm_tx_test](#7-lpm_tx_test) | UART (AT) | `AT+TX` after a STANDBY/SHUTDOWN cold boot without re-sending KMAC | No |
+| [lpm_test_spi](#8-lpm_test_spi) | SPI (Protocol A+) | SPI equivalent of `lpm_test` (SPI wake path) | Can brick on SHUTDOWN (needs NRST) |
+| [uart_probe](#9-uart_probe) | UART (raw) | Low-level diagnostic (baud sweep / poll-vs-irq / wake) — not pass/fail | No |
 
 All samples log to **RTT** (J-Link `JLinkRTTViewer` / `JLinkRTTClient`) for fastest iteration, and some additionally expose **USB CDC ACM** as the Zephyr console — read each section for the exact output channel.
 
@@ -180,7 +185,197 @@ west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/sample
 
 **Where to read output.** RTT only (same as `spi_cmd`).
 
-**Devicetree.** [samples/spi_dfu_test/boards/adafruit_feather_nrf52840.overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/spi_dfu_test/boards/adafruit_feather_nrf52840.overlay) is identical to `spi_cmd`'s overlay but lowers `spi-max-frequency` to 100 kHz for debug margin and additionally declares `irq-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>`.
+**Devicetree.** [samples/spi_dfu_test/boards/adafruit_feather_nrf52840.overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/spi_dfu_test/boards/adafruit_feather_nrf52840.overlay) keeps the same `spi-max-frequency = <125000>` (125 kHz) as `spi_cmd` — 100 kHz is rejected by the nRF52840 SPIM (`-EINVAL`) — but adds an explicit `&pinctrl` block (default + low-power `sleep` states) and declares both `irq-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>` (P0.26) and `reset-gpios = <&gpio0 7 GPIO_ACTIVE_LOW>` (P0.07 → NRST).
+
+---
+
+## Low-power-mode (LPM) samples
+
+The next four samples exercise the STM32WL55 low-power profiles. `AT+LPM` / the SPI `set_lpm` register is a **bitmap, not a 0..4 index**: `NONE=0x00`, `SLEEP=0x01`, `STOP=0x02`, `STANDBY=0x04`, `SHUTDOWN=0x08`. Over UART the value is **hex** (`AT+LPM=1` decimal → `+ERROR=1200`). Sending only the bitmap sets the *allowed* mask and clears the forced mode (so the module never sleeps); to actually **enter** a mode you must **force** it — UART `AT+LPM=0x<bitmap>,0x<forced>`, SPI [`argos_spi_set_lpm_forced(dev, bitmap, forced)`](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/include/argos-smd/argos_smd_spi.h).
+
+These four are **hardware-in-the-loop** (real module + ammeter/scope); they are not part of CI.
+
+---
+
+## 5. `lpm_test`
+
+**What it does.** Wakes the module from every LPM mode over UART, proving the **wake path** (consumption is measured separately by `lpm_conso`). Source: [samples/lpm_test/src/main.c](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test/src/main.c). Full notes: [samples/lpm_test/README.md](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test/README.md).
+
+It pulses NRST so the module starts responsive, then for each mode 1..4 it drives the wake line HIGH and pings (pre-check), sets the mode, drops the wake line and dwells 3 s, then drives the wake line HIGH again and re-pings → **WAKE OK / FAIL**. SLEEP/STOP keep the UART up and ack; STANDBY/SHUTDOWN power down the UART so "no ack" (`set=slept`) *confirms* the deep mode engaged. Validated 2026-06 (all four wake OK).
+
+**Build & flash.**
+
+```bash
+west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/samples/lpm_test
+west flash
+```
+
+**Where to read output.**
+
+- RTT (J-Link) — `JLinkRTTClient`
+- USB CDC ACM (`/dev/ttyACM0`, 115200) — Zephyr console (so `uart0` is free for the module link)
+
+**Devicetree** ([samples/lpm_test/boards/adafruit_feather_nrf52840.overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test/boards/adafruit_feather_nrf52840.overlay)) sets `&uart0` to 9600 baud with the `argos_smd` child, routes the console to USB CDC ACM, and adds the **wake line** `wakeup-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>` — **Feather D9 (P0.26) → STM32 PB3 / WKUP3** (required: the test drives it via `argos_smd_wakeup_enable()` / `argos_smd_wakeup_disable()`).
+
+**Key configs** ([samples/lpm_test/prj.conf](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test/prj.conf)):
+
+```ini
+CONFIG_ARGOS_SMD=y
+CONFIG_UART_INTERRUPT_DRIVEN=y
+CONFIG_GPIO=y                  # wake-up line
+CONFIG_USBD_CDC_ACM_CLASS=y    # USB serial console
+CONFIG_USE_SEGGER_RTT=y
+CONFIG_ARGOS_SMD_LOG_LEVEL_DBG=y
+```
+
+---
+
+## 6. `lpm_conso`
+
+**What it does.** Current-consumption helper: drives the module through each LPM mode and **holds** it (default `HOLD_MS` = 60 s) so you can read the steady current on an external ammeter. This sample is about **power**, not the wake path. Source: [samples/lpm_conso/src/main.c](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_conso/src/main.c). Notes: [samples/lpm_conso/README.md](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_conso/README.md).
+
+For each mode it drops WKUP3 LOW (via `argos_smd_wakeup_disable()`), **forces** the mode (`AT+LPM=0x<bitmap>,0x<forced>`), prints a marker, dwells, then restores NONE. WKUP3 **must be LOW** before forcing STANDBY/SHUTDOWN — a HIGH level at entry wakes the module instantly. Build with `-DHOLD_MODE=<n>` to hold one mode indefinitely. Measured on this board/firmware:
+
+```
+ACTIVE/NONE  5.5 mA
+SLEEP        2.50 mA
+STOP         1.38 mA
+STANDBY      0.93 µA
+SHUTDOWN     0.93 µA
+```
+
+**Build & flash.**
+
+```bash
+west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/samples/lpm_conso
+west flash
+# Hold a single mode for one reading. -DHOLD_MODE is a 1..4 INDEX
+# (1=SLEEP, 2=STOP, 3=STANDBY, 4=SHUTDOWN), not the bitmap; e.g. STOP:
+west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/samples/lpm_conso -- -DHOLD_MODE=2
+```
+
+**Where to read output.** RTT (J-Link) and USB CDC ACM — same channels as `lpm_test`.
+
+**Devicetree.** [samples/lpm_conso/boards/adafruit_feather_nrf52840.overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_conso/boards/adafruit_feather_nrf52840.overlay) is identical to `lpm_test`'s: `&uart0` @ 9600 with the `argos_smd` child, console on USB CDC ACM, and `wakeup-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>` (**D9/P0.26 → PB3/WKUP3**).
+
+**Key configs.** Same as `lpm_test` ([samples/lpm_conso/prj.conf](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_conso/prj.conf)).
+
+---
+
+## 7. `lpm_tx_test`
+
+**What it does.** Verifies that the radio configuration (KMAC) **persists across a deep-sleep cold boot** — you do **not** have to re-send `AT+KMAC` after the module wakes from STANDBY/SHUTDOWN before transmitting. Source: [samples/lpm_tx_test/src/main.c](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_tx_test/src/main.c). Notes: [samples/lpm_tx_test/README.md](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_tx_test/README.md).
+
+```
+1. Baseline AT+TX                       → expect +TX=0,...
+2. Force STANDBY  (AT+LPM=0x04,0x04), wake via WKUP3
+3. AT+TX WITHOUT re-sending AT+KMAC      → expect +TX=0,...
+4. Repeat for SHUTDOWN (AT+LPM=0x08,0x08)
+```
+
+All three `AT+TX` return `+TX=0,FFFFFFFF`: KMAC/config persists in NVM across both STANDBY and SHUTDOWN cold boots.
+
+**Build & flash.**
+
+```bash
+west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/samples/lpm_tx_test
+west flash
+```
+
+> **⚠️ This sample transmits over the Argos radio.** Provision the module (RCONF / KMAC) and have a CLS account before relying on `+TX=`.
+
+**Where to read output.** RTT (J-Link) and USB CDC ACM — same channels as `lpm_test`.
+
+**Devicetree.** [samples/lpm_tx_test/boards/adafruit_feather_nrf52840.overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_tx_test/boards/adafruit_feather_nrf52840.overlay) is identical to `lpm_test`'s (UART @ 9600 + `wakeup-gpios` **D9/P0.26 → PB3/WKUP3**).
+
+**Key configs.** Same as `lpm_test` ([samples/lpm_tx_test/prj.conf](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_tx_test/prj.conf)).
+
+---
+
+## 8. `lpm_test_spi`
+
+**What it does.** SPI equivalent of `lpm_test`: puts the module into each LPM mode over SPI and **wakes it back**, proving the **SPI wake path**. Source: [samples/lpm_test_spi/src/main.c](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test_spi/src/main.c). Notes: [samples/lpm_test_spi/README.md](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test_spi/README.md).
+
+It uses [`argos_spi_set_lpm(bitmap)`](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/include/argos-smd/argos_smd_spi.h) / `argos_spi_set_lpm_forced(bitmap, forced)` and validates, in order (deep modes last because SHUTDOWN bricks the module):
+
+```
+WRITE-PATH : set_lpm(0x00)              → clean ACK
+STANDBY    : forced entry sleeps; a WKUP3 RISING edge (P0.26 LOW→HIGH) cold-boots/wakes it
+STOP       : entry, then ~500 ms grace-window recovery (wake tx + set_lpm(0x00))
+SHUTDOWN   : forced entry sleeps; WKUP3 does NOT wake it over SPI → needs NRST
+```
+
+**Build & flash.**
+
+```bash
+west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/samples/lpm_test_spi
+west flash
+```
+
+> A module left in SHUTDOWN (or wedged) needs a **power-cycle or NRST** — a plain reset of the host nRF is not enough. The module must run the **SPI** firmware.
+
+**Where to read output.** RTT only (`CONFIG_UART_CONSOLE=n` in [prj.conf](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test_spi/prj.conf)). Run `JLinkRTTClient`.
+
+**Devicetree** ([samples/lpm_test_spi/boards/adafruit_feather_nrf52840.overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test_spi/boards/adafruit_feather_nrf52840.overlay)) uses the same SPI wiring as `spi_cmd` at `spi-max-frequency = <125000>` (125 kHz), plus:
+
+| Signal | Feather | nRF52840 | STM32WL (SMD Wing) |
+|--------|---------|----------|--------------------|
+| SCK    | —       | P0.14    | PA1 |
+| MOSI   | —       | P0.13    | PB5 |
+| MISO   | —       | P0.15    | PB4 |
+| CS     | —       | P0.10    | PA15 |
+| WKUP3  | D9      | P0.26    | PB3 (wake — REQUIRED) |
+| RESET  | D6      | P0.07    | NRST (OPTIONAL host reset) |
+
+`wakeup-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>` is **enabled** (the test drives WKUP3); there is **no** `irq-gpios` (the driver is pipelined/polled, so P0.26 is free for the wake line). `reset-gpios = <&gpio0 7 GPIO_ACTIVE_LOW>` is declared but **optional** — wire P0.07 → NRST only if you want host NRST (e.g. to recover SHUTDOWN).
+
+**SPI transaction spacing.** The driver enforces `ARGOS_SPI_MIN_TX_SPACING_MS` (**8 ms**) between *every* SPI transaction: the module's SPI slave needs ~3 ms of RX silence to close a transaction and re-arm its RX DMA, and a transaction clocked into that window causes an OVR/desync that **wedges the slave** (mute, `MISO=0xFF`, only a power-cycle recovers). With the spacing, sustained load is safe (200/200 back-to-back pings + 100/100 LPM writes, zero degradation).
+
+**Key configs** ([samples/lpm_test_spi/prj.conf](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/lpm_test_spi/prj.conf)):
+
+```ini
+CONFIG_ARGOS_SMD=y
+CONFIG_ARGOS_SMD_SPI=y
+CONFIG_SPI=y
+CONFIG_GPIO=y                  # wake line
+CONFIG_USE_SEGGER_RTT=y
+CONFIG_UART_CONSOLE=n          # RTT only
+CONFIG_ARGOS_SMD_LOG_LEVEL_INF=y
+```
+
+---
+
+## 9. `uart_probe`
+
+**What it does.** A low-level **diagnostic utility** (not a pass/fail test), written to debug "module is silent on UART" situations. It owns `uart0` directly (no `argos_smd` child node). Source: [samples/uart_probe/src/main.c](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_probe/src/main.c). Notes: [samples/uart_probe/README.md](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_probe/README.md).
+
+Configurable at the top of `main.c`:
+- multi-baud sweep — send `AT+FW` / `AT+PING` at several baud rates and dump the raw bytes, to find the link speed and confirm the module answers;
+- poll-vs-IRQ A/B read of the same response;
+- a UART-wake probe (drive a frame, see if a sleeping module answers).
+
+It just prints what it sees — there is no automated verdict. Findings: the module answers `+FW=..._Tx_gui_basic_Pa_Uart` at **9600 8N1**, and `uart_poll_in` is fine (earlier 0-byte reads were a module/port-state issue, not the read method).
+
+**Build & flash.**
+
+```bash
+west build -p always -b adafruit_feather_nrf52840 argos-smd-driver-zephyr/samples/uart_probe
+west flash
+```
+
+**Where to read output.** RTT (J-Link) and USB CDC ACM — same channels as `lpm_test`.
+
+**Devicetree.** [samples/uart_probe/boards/adafruit_feather_nrf52840.overlay](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_probe/boards/adafruit_feather_nrf52840.overlay) leaves `&uart0` **raw** at 9600 (no `argos_smd` child — the probe drives it directly) and routes the console to USB CDC ACM.
+
+**Key configs** ([samples/uart_probe/prj.conf](https://github.com/arribada/argos-smd-driver-zephyr/blob/v2/samples/uart_probe/prj.conf)): note it does **not** enable `CONFIG_ARGOS_SMD` (the probe is bare-UART) and adds `CONFIG_UART_USE_RUNTIME_CONFIGURE=y` for the baud sweep.
+
+```ini
+CONFIG_UART_INTERRUPT_DRIVEN=y
+CONFIG_UART_USE_RUNTIME_CONFIGURE=y   # runtime baud reconfiguration
+CONFIG_GPIO=y                         # NRST (P0.07) + wake (P0.26)
+CONFIG_USBD_CDC_ACM_CLASS=y
+CONFIG_USE_SEGGER_RTT=y
+```
 
 ---
 
